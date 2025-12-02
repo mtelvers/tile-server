@@ -1,0 +1,4 @@
+(executable
+ (name tile_server)
+ (libraries arrow cohttp-lwt-unix yojson lwt lwt.unix)
+ (preprocess (pps ppx_deriving_yojson)))

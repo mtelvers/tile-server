@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GeoTessera Tile Browser</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        .container { display: flex; height: 100vh; }
+        .sidebar { width: 350px; background: #f5f5f5; overflow-y: auto; border-right: 1px solid #ddd; }
+        .map-container { flex: 1; position: relative; }
+        #map { height: 100%; }
+        .header { background: #2c3e50; color: white; padding: 20px; }
+        .header h1 { font-size: 1.4em; margin-bottom: 5px; }
+        .header p { opacity: 0.8; font-size: 0.85em; }
+        .section { padding: 15px; border-bottom: 1px solid #ddd; }
+        .section h2 { font-size: 1em; color: #2c3e50; margin-bottom: 10px; }
+        .controls { display: flex; gap: 10px; align-items: center; }
+        .controls select { padding: 8px; border: 1px solid #ddd; border-radius: 4px; flex: 1; }
+        .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .stat { background: white; padding: 12px; border-radius: 4px; border: 1px solid #ddd; }
+        .stat-value { font-size: 1.4em; font-weight: 600; color: #2c3e50; }
+        .stat-label { font-size: 0.8em; color: #666; }
+        .tile-list { max-height: 300px; overflow-y: auto; }
+        .tile { background: white; border: 1px solid #ddd; border-radius: 4px; padding: 10px; margin-bottom: 8px; cursor: pointer; transition: all 0.2s; }
+        .tile:hover { border-color: #3498db; }
+        .tile.selected { border-color: #3498db; background: #ebf5fb; }
+        .tile-name { font-weight: 600; color: #2c3e50; font-size: 0.9em; }
+        .tile-meta { font-size: 0.8em; color: #666; margin-top: 3px; }
+        .detail { background: white; padding: 12px; border-radius: 4px; }
+        .detail-row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #eee; font-size: 0.85em; }
+        .detail-label { color: #666; }
+        .detail-value { font-weight: 500; }
+        .map-overlay { position: absolute; top: 10px; right: 10px; background: white; padding: 10px 15px; border-radius: 4px; box-shadow: 0 2px 10px rgba(0,0,0,0.15); font-size: 0.85em; z-index: 1000; }
+        .loading { color: #666; font-style: italic; }
+        .badge { display: inline-block; background: #3498db; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.75em; }
+        .badge.warning { background: #e67e22; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="sidebar">
+            <div class="header">
+                <h1>GeoTessera</h1>
+                <p>Global Embedding Tile Browser</p>
+            </div>
+
+            <div class="section">
+                <h2>Year</h2>
+                <div class="controls">
+                    <select id="year-select"></select>
+                </div>
+            </div>
+
+            <div class="section">
+                <h2>Coverage Statistics</h2>
+                <div id="stats" class="stat-grid">
+                    <div class="stat"><div class="stat-value">-</div><div class="stat-label">Tiles</div></div>
+                    <div class="stat"><div class="stat-value">-</div><div class="stat-label">Size</div></div>
+                </div>
+            </div>
+
+            <div class="section">
+                <h2>Tiles in View <span id="tile-count" class="badge">0</span></h2>
+                <div id="tiles-list" class="tile-list">
+                    <p class="loading">Pan/zoom map to load tiles...</p>
+                </div>
+            </div>
+
+            <div id="tile-detail" class="section" style="display: none;">
+                <h2>Selected Tile</h2>
+                <div class="detail" id="detail-content"></div>
+            </div>
+        </div>
+
+        <div class="map-container">
+            <div id="map"></div>
+            <div class="map-overlay">
+                <span id="view-status">Zoom in to see tiles</span>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // API served via Caddy at /api
+        const API_URL = '/api';
+
+        // Initialize map - world view
+        const map = L.map('map').setView([30, 0], 2);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap'
+        }).addTo(map);
+
+        const tileLayer = L.layerGroup().addTo(map);
+        const densityLayer = L.layerGroup().addTo(map);
+        let currentYear = 2024;
+        let selectedTile = null;
+        let loadTimeout = null;
+
+        // Color scale for density
+        function getDensityColor(count) {
+            return count > 5000 ? '#800026' :
+                   count > 2000 ? '#BD0026' :
+                   count > 1000 ? '#E31A1C' :
+                   count > 500  ? '#FC4E2A' :
+                   count > 200  ? '#FD8D3C' :
+                   count > 50   ? '#FEB24C' :
+                   count > 10   ? '#FED976' :
+                                  '#FFEDA0';
+        }
+
+        // Load available years
+        async function loadYears() {
+            try {
+                const response = await fetch(`${API_URL}/years`);
+                const data = await response.json();
+                const select = document.getElementById('year-select');
+                select.innerHTML = data.years.map(y =>
+                    `<option value="${y}" ${y === 2024 ? 'selected' : ''}>${y}</option>`
+                ).join('');
+                select.onchange = () => {
+                    currentYear = parseInt(select.value);
+                    loadStats();
+                    updateView();
+                };
+            } catch (e) {
+                console.error('Failed to load years:', e);
+            }
+        }
+
+        // Load stats for selected year
+        async function loadStats() {
+            try {
+                const response = await fetch(`${API_URL}/stats?year=${currentYear}`);
+                const stats = await response.json();
+                document.getElementById('stats').innerHTML = `
+                    <div class="stat">
+                        <div class="stat-value">${stats.tile_count.toLocaleString()}</div>
+                        <div class="stat-label">Total Tiles</div>
+                    </div>
+                    <div class="stat">
+                        <div class="stat-value">${stats.total_size_gb} GB</div>
+                        <div class="stat-label">Total Size</div>
+                    </div>
+                `;
+            } catch (e) {
+                console.error('Failed to load stats:', e);
+            }
+        }
+
+        // Load density grid (for zoomed-out view)
+        async function loadDensity() {
+            densityLayer.clearLayers();
+            try {
+                const zoom = map.getZoom();
+                const resolution = zoom < 3 ? 10 : zoom < 5 ? 5 : 2;
+
+                const response = await fetch(`${API_URL}/density?year=${currentYear}&resolution=${resolution}`);
+                const data = await response.json();
+
+                for (const feature of data.features) {
+                    const coords = feature.geometry.coordinates[0];
+                    const bounds = [
+                        [coords[0][1], coords[0][0]],
+                        [coords[2][1], coords[2][0]]
+                    ];
+                    const rect = L.rectangle(bounds, {
+                        color: getDensityColor(feature.properties.count),
+                        weight: 1,
+                        fillOpacity: 0.6,
+                        fillColor: getDensityColor(feature.properties.count)
+                    });
+                    rect.bindTooltip(`${feature.properties.count.toLocaleString()} tiles`);
+                    densityLayer.addLayer(rect);
+                }
+            } catch (e) {
+                console.error('Failed to load density:', e);
+            }
+        }
+
+        // Load tiles for current viewport
+        async function loadTiles() {
+            tileLayer.clearLayers();
+            const bounds = map.getBounds();
+            const bbox = {
+                minx: bounds.getWest(),
+                miny: bounds.getSouth(),
+                maxx: bounds.getEast(),
+                maxy: bounds.getNorth()
+            };
+
+            try {
+                const url = `${API_URL}/tiles?minx=${bbox.minx}&miny=${bbox.miny}&maxx=${bbox.maxx}&maxy=${bbox.maxy}&year=${currentYear}&limit=2000`;
+                const response = await fetch(url);
+                const data = await response.json();
+
+                const tilesHtml = [];
+
+                for (const feature of data.features) {
+                    const coords = feature.geometry.coordinates[0];
+                    const bounds = [
+                        [coords[0][1], coords[0][0]],
+                        [coords[2][1], coords[2][0]]
+                    ];
+
+                    const rect = L.rectangle(bounds, {
+                        color: '#3498db',
+                        weight: 1,
+                        fillOpacity: 0.3
+                    });
+                    rect.tileData = feature.properties;
+                    rect.on('click', () => selectTile(feature.properties, rect));
+                    tileLayer.addLayer(rect);
+
+                    tilesHtml.push(`
+                        <div class="tile" data-id="${feature.properties.id}" onclick="selectTileById('${feature.properties.id}')">
+                            <div class="tile-name">${feature.properties.id}</div>
+                            <div class="tile-meta">${feature.properties.file_size_mb} MB</div>
+                        </div>
+                    `);
+                }
+
+                document.getElementById('tile-count').textContent = data.features.length;
+                document.getElementById('tiles-list').innerHTML = tilesHtml.length > 0
+                    ? tilesHtml.slice(0, 100).join('') + (tilesHtml.length > 100 ? '<p class="loading">... and more</p>' : '')
+                    : '<p class="loading">No tiles in view</p>';
+
+                // Update status (infer truncation from count)
+                const status = document.getElementById('view-status');
+                if (data.features.length >= 2000) {
+                    status.innerHTML = `<span class="badge warning">Showing 2000 of many</span> Zoom in for more`;
+                } else {
+                    status.textContent = `${data.features.length} tiles loaded`;
+                }
+
+            } catch (e) {
+                console.error('Failed to load tiles:', e);
+                document.getElementById('tiles-list').innerHTML = '<p class="loading">Error loading tiles</p>';
+            }
+        }
+
+        // Decide what to show based on zoom
+        function updateView() {
+            clearTimeout(loadTimeout);
+            loadTimeout = setTimeout(() => {
+                const zoom = map.getZoom();
+                if (zoom < 6) {
+                    // Zoomed out - show density
+                    tileLayer.clearLayers();
+                    document.getElementById('tiles-list').innerHTML = '<p class="loading">Zoom in to see individual tiles</p>';
+                    document.getElementById('tile-count').textContent = '-';
+                    document.getElementById('view-status').textContent = 'Showing tile density';
+                    loadDensity();
+                } else {
+                    // Zoomed in - show individual tiles
+                    densityLayer.clearLayers();
+                    loadTiles();
+                }
+            }, 300); // Debounce
+        }
+
+        function selectTile(props, rect) {
+            // Reset styles
+            tileLayer.eachLayer(layer => {
+                layer.setStyle({ color: '#3498db', fillOpacity: 0.3 });
+            });
+            rect.setStyle({ color: '#e74c3c', fillOpacity: 0.5 });
+
+            // Update sidebar selection
+            document.querySelectorAll('.tile').forEach(el => el.classList.remove('selected'));
+            document.querySelector(`[data-id="${props.id}"]`)?.classList.add('selected');
+
+            // Show detail
+            const detail = document.getElementById('tile-detail');
+            detail.style.display = 'block';
+            document.getElementById('detail-content').innerHTML = `
+                <div class="tile-name" style="margin-bottom: 10px;">${props.id}</div>
+                <div class="detail-row">
+                    <span class="detail-label">Latitude</span>
+                    <span class="detail-value">${props.lat}°</span>
+                </div>
+                <div class="detail-row">
+                    <span class="detail-label">Longitude</span>
+                    <span class="detail-value">${props.lon}°</span>
+                </div>
+                <div class="detail-row">
+                    <span class="detail-label">Year</span>
+                    <span class="detail-value">${props.year}</span>
+                </div>
+                <div class="detail-row">
+                    <span class="detail-label">File size</span>
+                    <span class="detail-value">${props.file_size_mb} MB</span>
+                </div>
+                <div class="detail-row">
+                    <span class="detail-label">Hash</span>
+                    <span class="detail-value">${props.hash}...</span>
+                </div>
+            `;
+            selectedTile = props;
+        }
+
+        function selectTileById(id) {
+            tileLayer.eachLayer(layer => {
+                if (layer.tileData && layer.tileData.id === id) {
+                    selectTile(layer.tileData, layer);
+                }
+            });
+        }
+
+        // Event listeners
+        map.on('moveend', updateView);
+        map.on('zoomend', updateView);
+
+        // Initialize
+        loadYears();
+        loadStats();
+        loadDensity();
+    </script>
+</body>
+</html>

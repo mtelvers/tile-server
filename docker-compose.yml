@@ -1,0 +1,18 @@
+services:
+  tile-server:
+    build: .
+    environment:
+      - PARQUET_FILE=/data/registry.parquet
+      - PORT=8000
+    volumes:
+      - ./registry.parquet:/data/registry.parquet:ro
+
+  caddy:
+    image: caddy:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./index.html:/srv/index.html:ro
+    depends_on:
+      - tile-server
