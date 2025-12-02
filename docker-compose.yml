@@ -5,12 +5,12 @@ services:
       - PARQUET_FILE=/data/registry.parquet
       - PORT=8000
     volumes:
-      - ./registry.parquet:/data/registry.parquet:ro
+      - ../registry.parquet:/data/registry.parquet:ro
 
   caddy:
     image: caddy:alpine
     ports:
-      - "8080:80"
+      - "8085:80"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./index.html:/srv/index.html:ro

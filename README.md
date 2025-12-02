@@ -8,7 +8,7 @@ OCaml tile server for browsing geospatial embedding tiles from a Parquet file.
 docker compose up -d
 ```
 
-Access at http://localhost:8085
+Access at http://localhost:8080
 
 ## API Endpoints
 
